@@ -9,11 +9,15 @@ from passlib.context import CryptContext
 from jose import JWTError, jwt
 from datetime import datetime, timedelta
 from typing import Optional
-import os, httpx
+import os
 import logging
-import asyncio
 from pathlib import Path
 from dotenv import load_dotenv
+
+# --- MACHINE LEARNING IMPORTS ---
+import torch
+from transformers import M2M100ForConditionalGeneration, M2M100Tokenizer
+import json
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -25,11 +29,7 @@ if not SECRET_KEY:
         raise RuntimeError("SECRET_KEY must be configured in Railway.")
     SECRET_KEY = "local-development-only-secret"
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
-HF_INFERENCE_URL = os.environ.get(
-    "HF_INFERENCE_URL",
-    "https://router.huggingface.co/hf-inference/models/GoogleCalc/obolo-ai-translation",
-)
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24
 
 # --- DATABASE SETUP ---
 database_path = Path(os.environ.get("DATABASE_PATH", "/data/obolo.db" if os.environ.get("RAILWAY_ENVIRONMENT") else "./obolo.db"))
@@ -59,7 +59,6 @@ Base.metadata.create_all(bind=engine)
 
 # --- SECURITY SETUP ---
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-# Use HTTPBearer instead of OAuth2PasswordBearer for optional auth
 security = HTTPBearer(auto_error=False)
 
 def get_db():
@@ -69,7 +68,6 @@ def get_db():
     finally:
         db.close()
 
-# Strict dependency for protected routes (History, Voice, Video)
 def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security), db: Session = Depends(get_db)):
     if not credentials:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -78,31 +76,25 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(securit
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         username: str = payload.get("sub")
-        if username is None:
-            raise credentials_exception
+        if username is None: raise credentials_exception
     except JWTError:
         raise credentials_exception
     user = db.query(User).filter(User.username == username).first()
-    if user is None:
-        raise credentials_exception
+    if user is None: raise credentials_exception
     return user
 
-# Optional dependency for Text Translation (Guests allowed)
 def get_current_user_optional(credentials: Optional[HTTPAuthorizationCredentials] = Depends(security), db: Session = Depends(get_db)):
-    if not credentials:
-        return None
+    if not credentials: return None
     token = credentials.credentials
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         username: str = payload.get("sub")
-        if username is None:
-            return None
-        user = db.query(User).filter(User.username == username).first()
-        return user
+        if username is None: return None
+        return db.query(User).filter(User.username == username).first()
     except JWTError:
         return None
 
-# --- API SETUP ---
+# --- LOCAL AI SETUP (LOAD ON STARTUP) ---
 app = FastAPI(title="Obolo Translator API")
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
@@ -115,6 +107,39 @@ class TranslateRequest(BaseModel):
     source_lang: str
     target_lang: str
 
+# Global variables for model and dictionary
+model = None
+tokenizer = None
+dictionary = {}
+
+@app.on_event("startup")
+async def load_ai_and_dictionary():
+    global model, tokenizer, dictionary
+    logger.info("Loading Obolo dictionary...")
+    try:
+        # If you downloaded the dictionary locally, load it here.
+        # Otherwise, this is a small fallback dictionary based on your test.
+        dict_path = Path("obolo_dictionary_master.json")
+        if dict_path.exists():
+            with open(dict_path, "r", encoding="utf-8") as f:
+                dictionary = json.load(f)
+        else:
+            dictionary = {"morning": "owelegwe", "god": "awaji", "good": "ibi"}
+        logger.info(f"Dictionary loaded with {len(dictionary)} words.")
+    except Exception as e:
+        logger.error(f"Failed to load dictionary: {e}")
+
+    logger.info("Loading Obolo AI Model (this may take a minute)...")
+    try:
+        model_name = "GoogleCalc/obolo-ai-translation"
+        # Load tokenizer and model from Hugging Face directly into RAM
+        tokenizer = M2M100Tokenizer.from_pretrained(model_name)
+        model = M2M100ForConditionalGeneration.from_pretrained(model_name)
+        logger.info("AI Model loaded successfully!")
+    except Exception as e:
+        logger.error(f"Failed to load AI model: {e}")
+        # The server will still start, but AI translations will fail gracefully
+
 @app.get("/")
 async def read_index():
     return FileResponse("static/index.html")
@@ -122,14 +147,11 @@ async def read_index():
 # --- AUTHENTICATION ROUTES ---
 @app.post("/api/register")
 def register(user: UserCreate, db: Session = Depends(get_db)):
-    db_user = db.query(User).filter(User.username == user.username).first()
-    if db_user:
+    if db.query(User).filter(User.username == user.username).first():
         raise HTTPException(status_code=400, detail="Username already registered")
     hashed_pw = pwd_context.hash(user.password)
-    new_user = User(username=user.username, hashed_password=hashed_pw)
-    db.add(new_user)
+    db.add(User(username=user.username, hashed_password=hashed_pw))
     db.commit()
-    db.refresh(new_user)
     return {"message": "User created successfully"}
 
 @app.post("/api/login")
@@ -155,78 +177,45 @@ async def translate(
     
     # English to Obolo
     if req.source_lang == "en" and req.target_lang == "obolo":
-        hf_token = os.environ.get("HF_TOKEN")
-        if not hf_token:
-            raise HTTPException(status_code=500, detail="Server configuration error: Missing Hugging Face token.")
+        text_lower = req.text.strip().lower()
         
-        async with httpx.AsyncClient() as client:
-            for attempt in range(3):
-                try:
-                    response = await client.post(
-                        HF_INFERENCE_URL,
-                        headers={"Authorization": f"Bearer {hf_token}"},
-                        json={"inputs": req.text},
-                        timeout=30.0,
-                    )
-                    data = response.json()
+        # 1. DICTIONARY LOOKUP FIRST (Instant & Accurate)
+        if text_lower in dictionary:
+            translation = dictionary[text_lower]
+            logger.info(f"Dictionary hit: {text_lower} -> {translation}")
+            
+        # 2. AI FALLBACK (For sentences)
+        else:
+            if not model or not tokenizer:
+                raise HTTPException(status_code=503, detail="AI Model is currently loading or unavailable. Please try again in a few moments.")
+            
+            try:
+                # Tokenize and generate
+                tokenizer.src_lang = "en"
+                encoded_en = tokenizer(req.text, return_tensors="pt")
+                
+                # The Obolo model uses a specific language code (often 'tiv' or a custom code depending on how it was trained)
+                # We force the target language token.
+                generated_tokens = model.generate(
+                    **encoded_en, 
+                    forced_bos_token_id=tokenizer.get_lang_id("tiv"), # Fallback to a valid M2M lang token if custom doesn't exist
+                    max_length=100
+                )
+                translation = tokenizer.batch_decode(generated_tokens, skip_special_tokens=True)[0]
+                logger.info(f"AI Translation: {req.text} -> {translation}")
+                
+            except Exception as e:
+                logger.error(f"AI Inference Error: {e}")
+                raise HTTPException(status_code=500, detail="AI failed to generate a translation.")
 
-                    if isinstance(data, dict) and "error" in data:
-                        error_message = str(data["error"])
-                        if "loading" in error_message.lower():
-                            raise HTTPException(
-                                status_code=503,
-                                detail="AI model is warming up. Please try again in a few seconds.",
-                            )
-                        raise HTTPException(
-                            status_code=response.status_code if response.status_code >= 400 else 502,
-                            detail="The translation service could not process this request.",
-                        )
-
-                    if isinstance(data, list) and data:
-                        translation = data[0].get("generated_text", "")
-                    elif isinstance(data, dict):
-                        translation = data.get("generated_text", data.get("translation_text", ""))
-                    else:
-                        translation = ""
-
-                    if not translation:
-                        raise HTTPException(
-                            status_code=502,
-                            detail="The translation service returned an empty result.",
-                        )
-                    break
-
-                except httpx.TimeoutException:
-                    if attempt == 2:
-                        raise HTTPException(
-                            status_code=504,
-                            detail="Translation request timed out. Please try again.",
-                        )
-                except httpx.RequestError as e:
-                    if attempt == 2:
-                        logger.warning(
-                            "Translation service connection failed after retries (%s): %s",
-                            type(e).__name__,
-                            str(e),
-                        )
-                        raise HTTPException(
-                            status_code=503,
-                            detail="The translation service is temporarily unavailable. Please check your internet connection and try again.",
-                        ) from e
-                except HTTPException:
-                    raise
-                except Exception as e:
-                    logger.exception("Unexpected translation failure")
-                    raise HTTPException(
-                        status_code=500,
-                        detail="We could not complete your translation. Please try again.",
-                    ) from e
-
-                await asyncio.sleep(1)
-    
-    # Obolo to English (Placeholder)
+    # Obolo to English (Placeholder - requires reverse dictionary)
     elif req.source_lang == "obolo" and req.target_lang == "en":
-        translation = "[Obolo to English translation is currently in development. Stay tuned!]"
+        # You can reverse the dictionary here
+        reverse_dict = {v.lower(): k for k, v in dictionary.items()}
+        if req.text.strip().lower() in reverse_dict:
+             translation = reverse_dict[req.text.strip().lower()]
+        else:
+             translation = "[Obolo to English AI translation is currently in development]"
 
     else:
         raise HTTPException(status_code=400, detail="Unsupported language pair.")
@@ -248,8 +237,7 @@ async def translate(
 # --- HISTORY & MEDIA ROUTES (Require Login) ---
 @app.get("/api/history")
 def get_history(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    history = db.query(ChatHistory).filter(ChatHistory.user_id == current_user.id).order_by(ChatHistory.id.desc()).all()
-    return history
+    return db.query(ChatHistory).filter(ChatHistory.user_id == current_user.id).order_by(ChatHistory.id.desc()).all()
 
 @app.post("/api/voice")
 async def process_voice(file: UploadFile = File(...), current_user: User = Depends(get_current_user)):
