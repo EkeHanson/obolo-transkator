@@ -18,7 +18,8 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 # --- CONFIGURATION ---
-SECRET_KEY = os.environ.get("SECRET_KEY")
+# SECRET_KEY = os.environ.get("SECRET_KEY")
+SECRET_KEY = "226c1865c80335a9abbefabe4500dc45fc5b04ee95ee7f81514ab5a2cb42c48a"
 if not SECRET_KEY:
     if os.environ.get("RAILWAY_ENVIRONMENT"):
         raise RuntimeError("SECRET_KEY must be configured in Railway.")
