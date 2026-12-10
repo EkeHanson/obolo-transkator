@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 import os, httpx
 import logging
+import asyncio
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -18,14 +19,17 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 # --- CONFIGURATION ---
-# SECRET_KEY = os.environ.get("SECRET_KEY")
-SECRET_KEY = "226c1865c80335a9abbefabe4500dc45fc5b04ee95ee7f81514ab5a2cb42c48a"
+SECRET_KEY = os.environ.get("SECRET_KEY")
 if not SECRET_KEY:
     if os.environ.get("RAILWAY_ENVIRONMENT"):
         raise RuntimeError("SECRET_KEY must be configured in Railway.")
     SECRET_KEY = "local-development-only-secret"
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
+HF_INFERENCE_URL = os.environ.get(
+    "HF_INFERENCE_URL",
+    "https://router.huggingface.co/hf-inference/models/GoogleCalc/obolo-ai-translation",
+)
 
 # --- DATABASE SETUP ---
 database_path = Path(os.environ.get("DATABASE_PATH", "/data/obolo.db" if os.environ.get("RAILWAY_ENVIRONMENT") else "./obolo.db"))
@@ -156,43 +160,69 @@ async def translate(
             raise HTTPException(status_code=500, detail="Server configuration error: Missing Hugging Face token.")
         
         async with httpx.AsyncClient() as client:
-            try:
-                response = await client.post(
-                    "https://api-inference.huggingface.co/models/GoogleCalc/obolo-ai-translation",
-                    headers={"Authorization": f"Bearer {hf_token}"},
-                    json={"inputs": req.text},
-                    timeout=30.0
-                )
-                data = response.json()
-                
-                if isinstance(data, dict) and "error" in data and "loading" in data["error"].lower():
-                    raise HTTPException(status_code=503, detail="AI model is warming up. Please try again in a few seconds.")
-                
-                if isinstance(data, list) and len(data) > 0:
-                    translation = data[0].get("generated_text", "")
-                else:
-                    raise HTTPException(status_code=500, detail="Unexpected response format from AI model.")
-                    
-            except httpx.TimeoutException:
-                raise HTTPException(status_code=504, detail="Translation request timed out. Please try again.")
-            except httpx.RequestError as e:
-                logger.warning(
-                    "Translation service connection failed (%s): %s",
-                    type(e).__name__,
-                    str(e),
-                )
-                raise HTTPException(
-                    status_code=503,
-                    detail="The translation service is temporarily unavailable. Please try again later."
-                ) from e
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.exception("Unexpected translation failure")
-                raise HTTPException(
-                    status_code=500,
-                    detail="We could not complete your translation. Please try again."
-                ) from e
+            for attempt in range(3):
+                try:
+                    response = await client.post(
+                        HF_INFERENCE_URL,
+                        headers={"Authorization": f"Bearer {hf_token}"},
+                        json={"inputs": req.text},
+                        timeout=30.0,
+                    )
+                    data = response.json()
+
+                    if isinstance(data, dict) and "error" in data:
+                        error_message = str(data["error"])
+                        if "loading" in error_message.lower():
+                            raise HTTPException(
+                                status_code=503,
+                                detail="AI model is warming up. Please try again in a few seconds.",
+                            )
+                        raise HTTPException(
+                            status_code=response.status_code if response.status_code >= 400 else 502,
+                            detail="The translation service could not process this request.",
+                        )
+
+                    if isinstance(data, list) and data:
+                        translation = data[0].get("generated_text", "")
+                    elif isinstance(data, dict):
+                        translation = data.get("generated_text", data.get("translation_text", ""))
+                    else:
+                        translation = ""
+
+                    if not translation:
+                        raise HTTPException(
+                            status_code=502,
+                            detail="The translation service returned an empty result.",
+                        )
+                    break
+
+                except httpx.TimeoutException:
+                    if attempt == 2:
+                        raise HTTPException(
+                            status_code=504,
+                            detail="Translation request timed out. Please try again.",
+                        )
+                except httpx.RequestError as e:
+                    if attempt == 2:
+                        logger.warning(
+                            "Translation service connection failed after retries (%s): %s",
+                            type(e).__name__,
+                            str(e),
+                        )
+                        raise HTTPException(
+                            status_code=503,
+                            detail="The translation service is temporarily unavailable. Please check your internet connection and try again.",
+                        ) from e
+                except HTTPException:
+                    raise
+                except Exception as e:
+                    logger.exception("Unexpected translation failure")
+                    raise HTTPException(
+                        status_code=500,
+                        detail="We could not complete your translation. Please try again.",
+                    ) from e
+
+                await asyncio.sleep(1)
     
     # Obolo to English (Placeholder)
     elif req.source_lang == "obolo" and req.target_lang == "en":

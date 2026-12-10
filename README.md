@@ -84,6 +84,7 @@ Then update `.env`:
 ```env
 SECRET_KEY=replace-with-a-long-random-secret
 HF_TOKEN=replace-with-your-hugging-face-token
+HF_INFERENCE_URL=https://router.huggingface.co/hf-inference/models/GoogleCalc/obolo-ai-translation
 DATABASE_PATH=./obolo.db
 ```
 
@@ -107,6 +108,7 @@ Open <http://localhost:8000>.
 | --- | --- | --- |
 | `SECRET_KEY` | Yes | Secret used to sign JWT authentication tokens |
 | `HF_TOKEN` | Yes | Hugging Face API token used for translation requests |
+| `HF_INFERENCE_URL` | No | Hugging Face inference endpoint |
 | `DATABASE_PATH` | No | SQLite database path. Defaults to `./obolo.db` locally and `/data/obolo.db` on Railway |
 
 Never commit `.env` or expose your API tokens in source code.
@@ -143,6 +145,7 @@ Add these variables in the Railway service:
 ```text
 SECRET_KEY=<long random secret>
 HF_TOKEN=<your Hugging Face token>
+HF_INFERENCE_URL=https://router.huggingface.co/hf-inference/models/GoogleCalc/obolo-ai-translation
 DATABASE_PATH=/data/obolo.db
 ```
 
