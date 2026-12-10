@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Obolo Translator</title>
+    <!-- Favicon -->
+    <link rel="icon" type="image/png" href="/static/logo.png">
+    
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <!-- Header -->
+    <header>
+        <div class="logo">
+            <img src="/static/logo.png" alt="Obolo Logo" class="logo-img">
+            Obolo Translate
+        </div>
+        <div id="auth-section">
+            <button id="login-btn" class="sign-in-btn">Sign In</button>
+            <button id="logout-btn" class="sign-in-btn" style="display: none;">Log Out</button>
+        </div>
+    </header>
+
+    <!-- Main Layout -->
+    <div class="app-container">
+        
+        <button id="history-toggle" class="history-toggle" type="button" aria-controls="sidebar" aria-expanded="true" hidden>
+            <i class="fa-solid fa-clock-rotate-left"></i>
+            <span>History</span>
+        </button>
+
+        <!-- Sidebar (History) - Hidden until login -->
+        <aside id="sidebar" class="sidebar" aria-label="Chat history" hidden>
+            <div class="sidebar-header">
+                <h3><i class="fa-solid fa-clock-rotate-left"></i> <span>History</span></h3>
+                <button id="collapse-history" class="sidebar-toggle" type="button" aria-label="Hide chat history" title="Hide chat history">
+                    <i class="fa-solid fa-chevron-left"></i>
+                </button>
+            </div>
+            <div id="history-list" class="history-list">
+                <!-- History items injected here -->
+            </div>
+        </aside>
+
+        <!-- Main Content -->
+        <main>
+            <div class="hero-text">
+                <h1>Translate Between <br><span class="highlight">Obolo & English</span></h1>
+                <p>Experience seamless, culturally accurate translations in seconds.</p>
+            </div>
+
+            <!-- Tabs -->
+            <div class="tabs">
+                <button class="tab-btn active" data-tab="text-tab"><i class="fa-solid fa-keyboard"></i> Text</button>
+                <button class="tab-btn" data-tab="voice-tab"><i class="fa-solid fa-microphone"></i> Voice <i class="fa-solid fa-lock" style="font-size: 0.7em; opacity: 0.5;"></i></button>
+                <button class="tab-btn" data-tab="video-tab"><i class="fa-solid fa-video"></i> Video <i class="fa-solid fa-lock" style="font-size: 0.7em; opacity: 0.5;"></i></button>
+            </div>
+
+            <!-- Translation Card -->
+            <div class="translation-card">
+                
+                <!-- TEXT TAB -->
+                <div id="text-tab" class="tab-content active">
+                    <div class="controls">
+                        <select id="source-lang" class="lang-select">
+                            <option value="en">English</option>
+                            <option value="obolo">Obolo</option>
+                        </select>
+                        <button id="swap-btn" class="swap-btn"><i class="fa-solid fa-arrow-right-arrow-left"></i></button>
+                        <select id="target-lang" class="lang-select">
+                            <option value="obolo">Obolo</option>
+                            <option value="en">English</option>
+                        </select>
+                    </div>
+
+                    <div class="text-areas">
+                        <div class="input-group">
+                            <label id="source-label">FROM: ENGLISH</label>
+                            <textarea id="source-text" placeholder="Type something to translate..." maxlength="300"></textarea>
+                            <span id="char-count" class="char-count">0 / 300</span>
+                        </div>
+                        <div class="input-group">
+                            <label id="target-label">TO: OBOLO</label>
+                            <textarea id="target-text" placeholder="Translation will appear here..." readonly></textarea>
+                        </div>
+                    </div>
+
+                    <button id="translate-btn" class="action-btn">
+                        Translate Now <i class="fa-solid fa-bolt"></i>
+                    </button>
+                    <div id="error-message" class="error-message"></div>
+                </div>
+
+                <!-- VOICE TAB -->
+                <div id="voice-tab" class="tab-content">
+                    <div class="upload-zone">
+                        <i class="fa-solid fa-microphone-lines"></i>
+                        <p>Upload an audio file or record your voice.</p>
+                        <input type="file" id="voice-upload" accept="audio/*">
+                        <button class="action-btn media-upload-btn" data-media-type="voice">Translate Audio</button>
+                    </div>
+                </div>
+
+                <!-- VIDEO TAB -->
+                <div id="video-tab" class="tab-content">
+                    <div class="upload-zone">
+                        <i class="fa-solid fa-file-video"></i>
+                        <p>Upload a video to generate translated subtitles.</p>
+                        <input type="file" id="video-upload" accept="video/*">
+                        <button class="action-btn media-upload-btn" data-media-type="video">Generate Subtitles</button>
+                    </div>
+                </div>
+
+            </div>
+        </main>
+    </div>
+
+    <!-- Login Modal -->
+    <div id="login-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="login-modal-title" hidden>
+        <div class="modal-content">
+            <button class="close-btn" type="button" aria-label="Close login dialog">&times;</button>
+            <h2 id="login-modal-title">Welcome Back</h2>
+            <input type="text" id="username" placeholder="Username">
+            <input type="password" id="password" placeholder="Password">
+            <button id="submit-login" class="action-btn">Sign In</button>
+            <p class="toggle-auth">Need an account? <a href="#" id="toggle-register">Sign Up</a></p>
+            <div id="auth-error" class="error-message"></div>
+        </div>
+    </div>
+
+    <!-- Notification Modal -->
+    <div id="notice-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="notice-modal-title" hidden>
+        <div class="modal-content notice-modal-content">
+            <button id="close-notice-btn" class="close-btn" type="button" aria-label="Close notification">&times;</button>
+            <div id="notice-icon" class="notice-icon" aria-hidden="true"></div>
+            <h2 id="notice-modal-title">Notice</h2>
+            <p id="notice-message"></p>
+            <button id="notice-ok-btn" class="action-btn" type="button">OK</button>
+        </div>
+    </div>
+
+    <div id="loading-overlay" class="loading-overlay" aria-live="polite" aria-busy="true" hidden>
+        <div class="loader" aria-hidden="true"></div>
+        <p id="loading-message">Loading...</p>
+    </div>
+
+    <script src="/static/script.js"></script>
+</body>
+</html>

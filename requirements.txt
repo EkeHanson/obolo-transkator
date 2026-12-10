@@ -1,0 +1,9 @@
+fastapi==0.166.0
+uvicorn==0.56.0
+httpx==0.29.0
+python-dotenv==1.2.4
+sqlalchemy==2.1.10
+passlib==1.7.4
+bcrypt==4.0.1
+python-jose[cryptography]==3.5.0
+python-multipart==0.0.34
